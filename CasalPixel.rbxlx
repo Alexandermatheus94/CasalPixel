@@ -1,0 +1,2347 @@
+<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">
+	<External>null</External>
+	<External>nil</External>
+	<Item class="Workspace" referent="RBX0">
+		<Properties>
+			<string name="Name">Workspace</string>
+		</Properties>
+	</Item>
+	<Item class="Lighting" referent="RBX1">
+		<Properties>
+			<string name="Name">Lighting</string>
+		</Properties>
+	</Item>
+	<Item class="ReplicatedFirst" referent="RBX2">
+		<Properties>
+			<string name="Name">ReplicatedFirst</string>
+		</Properties>
+	</Item>
+	<Item class="ReplicatedStorage" referent="RBX7">
+		<Properties>
+			<string name="Name">ReplicatedStorage</string>
+		</Properties>
+		<Item class="ModuleScript" referent="RBX3">
+			<Properties>
+				<string name="Name">PixelCore</string>
+				<ProtectedString name="Source">-- PixelCore.luau
+-- tudo no jogo e feito de voxels de 2 studs (1 celula = 1 voxel)
+local PixelCore = {}
+
+PixelCore.VOXEL = 2
+PixelCore.CELL = 2
+
+-- paleta do mundo (rua, grama, arvore, poste)
+PixelCore.World = {
+	A = { color = Color3.fromRGB(50, 50, 58) },
+	S = { color = Color3.fromRGB(62, 62, 72) },
+	Y = { color = Color3.fromRGB(226, 196, 74) },
+	C = { color = Color3.fromRGB(214, 210, 198) },
+	c = { color = Color3.fromRGB(188, 184, 172) },
+	G = { color = Color3.fromRGB(92, 142, 66) },
+	g = { color = Color3.fromRGB(74, 118, 52) },
+	D = { color = Color3.fromRGB(146, 138, 124) },
+	B = { color = Color3.fromRGB(112, 78, 52) },
+	F = { color = Color3.fromRGB(76, 132, 60) },
+	f = { color = Color3.fromRGB(58, 108, 48) },
+	L = { color = Color3.fromRGB(66, 66, 78) },
+	l = { color = Color3.fromRGB(250, 232, 150) },
+}
+
+-- paleta de construcao (custo em R$ por celula)
+PixelCore.Blocks = {
+	a = { color = Color3.fromRGB(238, 236, 228), cost = 2, cat = "wall", name = "Branco" },
+	b = { color = Color3.fromRGB(212, 200, 178), cost = 2, cat = "wall", name = "Creme" },
+	c = { color = Color3.fromRGB(226, 150, 156), cost = 3, cat = "wall", name = "Rosa" },
+	d = { color = Color3.fromRGB(150, 102, 70),  cost = 3, cat = "wall", name = "Madeira" },
+	e = { color = Color3.fromRGB(104, 146, 178), cost = 3, cat = "wall", name = "Azul" },
+	f = { color = Color3.fromRGB(124, 158, 106), cost = 3, cat = "wall", name = "Verde" },
+	g = { color = Color3.fromRGB(150, 126, 180), cost = 4, cat = "wall", name = "Lilas" },
+	o = { color = Color3.fromRGB(212, 148, 92),  cost = 4, cat = "wall", name = "Laranja" },
+	x = { color = Color3.fromRGB(98, 98, 108),   cost = 3, cat = "wall", name = "Cinza" },
+	k = { color = Color3.fromRGB(56, 54, 66),    cost = 5, cat = "wall", name = "Preto" },
+	j = { color = Color3.fromRGB(124, 186, 220), cost = 8, cat = "glass", name = "Vidro" },
+	q = { color = Color3.fromRGB(142, 88, 62),   cost = 10, cat = "door", name = "Porta" },
+	p = { color = Color3.fromRGB(178, 170, 156), cost = 1, cat = "floor", name = "Piso" },
+	t = { color = Color3.fromRGB(126, 88, 62),   cost = 3, cat = "roof", name = "Telha" },
+	z = { color = Color3.fromRGB(184, 106, 84),  cost = 3, cat = "roof", name = "Telha 2" },
+}
+
+function PixelCore.make_part(parent, size, cf, color, collide, cast_shadow)
+	local p = Instance.new("Part")
+	p.Anchored = true
+	p.CanCollide = collide
+	p.CastShadow = cast_shadow
+	p.Material = Enum.Material.SmoothPlastic
+	p.TopSurface = Enum.SurfaceType.Smooth
+	p.BottomSurface = Enum.SurfaceType.Smooth
+	p.Size = size
+	p.CFrame = cf
+	p.Color = color
+	p.Parent = parent
+	return p
+end
+
+local function K(x, y, z)
+	return x * 100000000 + z * 10000 + y
+end
+
+-- spec = { nx, ny, nz, palette, get = function(x,y,z) -&gt; char | nil }
+-- greedy mesh: junta voxels vizinhos do mesmo char num Part so
+function PixelCore.build(spec, origin, opts)
+	opts = opts or {}
+	local vs = opts.voxel or PixelCore.VOXEL
+	local palette = spec.palette or PixelCore.World
+	local parent = opts.parent or workspace
+
+	local folder = Instance.new("Folder")
+	folder.Name = opts.name or "pixel"
+	folder.Parent = parent
+
+	local nx, ny, nz = spec.nx, spec.ny, spec.nz
+	local get = spec.get
+	local no_collide = opts.no_collide or {}
+	local no_shadow = opts.no_shadow or {}
+
+	local grid, used = {}, {}
+	for y = 1, ny do
+		for z = 1, nz do
+			for x = 1, nx do
+				local c = get(x, y, z)
+				if c and palette[c] then
+					grid[K(x, y, z)] = c
+				end
+			end
+		end
+	end
+
+	local function free_block(c, x0, y0, z0, w, d)
+		for xx = x0, x0 + w - 1 do
+			for zz = z0, z0 + d - 1 do
+				local k = K(xx, y0, zz)
+				if grid[k] ~= c or used[k] then
+					return false
+				end
+			end
+		end
+		return true
+	end
+
+	local count = 0
+	for y = 1, ny do
+		for z = 1, nz do
+			for x = 1, nx do
+				local k = K(x, y, z)
+				local c = grid[k]
+				if c and not used[k] then
+					local w = 1
+					while x + w &lt;= nx do
+						local k2 = K(x + w, y, z)
+						if grid[k2] ~= c or used[k2] then break end
+						w += 1
+					end
+					local d = 1
+					while z + d &lt;= nz and free_block(c, x, y, z + d, w, 1) do
+						d += 1
+					end
+					local h = 1
+					while y + h &lt;= ny and free_block(c, x, y + h, z, w, d) do
+						h += 1
+					end
+					for yy = y, y + h - 1 do
+						for zz = z, z + d - 1 do
+							for xx = x, x + w - 1 do
+								used[K(xx, yy, zz)] = true
+							end
+						end
+					end
+
+					local pos = Vector3.new(
+						origin.X + (x - 1 + w * 0.5) * vs,
+						origin.Y + (y - 1 + h * 0.5) * vs,
+						origin.Z + (z - 1 + d * 0.5) * vs
+					)
+					local p = PixelCore.make_part(
+						folder,
+						Vector3.new(w * vs, h * vs, d * vs),
+						CFrame.new(pos),
+						palette[c].color,
+						not no_collide[c],
+						not no_shadow[c]
+					)
+					p.Name = "px_" .. c
+					if opts.on_part then opts.on_part(p, c) end
+					count += 1
+				end
+			end
+		end
+	end
+
+	folder:SetAttribute("parts", count)
+	return folder
+end
+
+-- camadas: layers[y][z] = string (chars ao longo de X), y=1 embaixo
+function PixelCore.from_layers(layers, palette)
+	local ny, nz, nx = #layers, #layers[1], #layers[1][1]
+	return {
+		nx = nx, ny = ny, nz = nz, palette = palette,
+		get = function(x, y, z)
+			local row = layers[y] and layers[y][z]
+			if not row or x &gt; #row then return nil end
+			local c = row:sub(x, x)
+			if c == " " or c == "." then return nil end
+			return c
+		end,
+	}
+end
+
+function PixelCore.world_of_cell(cx, cy, cz)
+	return Vector3.new(
+		(cx - 0.5) * PixelCore.CELL,
+		(cy + 0.5) * PixelCore.CELL,
+		(cz - 0.5) * PixelCore.CELL
+	)
+end
+
+function PixelCore.cell_of_world(p)
+	return math.floor(p.X / PixelCore.CELL) + 1,
+		math.floor(p.Y / PixelCore.CELL),
+		math.floor(p.Z / PixelCore.CELL) + 1
+end
+
+return PixelCore
+</ProtectedString>
+			</Properties>
+		</Item>
+		<Item class="ModuleScript" referent="RBX4">
+			<Properties>
+				<string name="Name">GameConfig</string>
+				<ProtectedString name="Source">-- GameConfig.luau
+local GameConfig = {}
+
+GameConfig.CELL = 2
+GameConfig.START_MONEY = 40
+GameConfig.MAX_BUILD_Y = 12
+GameConfig.ROAD_LEN = 264
+GameConfig.SALARY_TICK = 45
+
+-- lotes (lado norte da rua)
+GameConfig.PLOT_W = 16
+GameConfig.PLOT_GAP = 2
+GameConfig.PLOT_Z = 8
+GameConfig.PLOT_COUNT = 6
+GameConfig.PLOT_BASE_PRICE = 550
+GameConfig.PLOT_STEP_PRICE = 150
+
+function GameConfig.plot_price(px)
+	return GameConfig.PLOT_BASE_PRICE + (px - 1) * GameConfig.PLOT_STEP_PRICE
+end
+
+function GameConfig.plot_cell_origin(px)
+	return (px - 1) * (GameConfig.PLOT_W + GameConfig.PLOT_GAP) + 1, GameConfig.PLOT_Z
+end
+
+function GameConfig.plot_of_cell(cx, cz)
+	if cz &lt; GameConfig.PLOT_Z or cz &gt; GameConfig.PLOT_Z + GameConfig.PLOT_W - 1 then
+		return nil
+	end
+	local step = GameConfig.PLOT_W + GameConfig.PLOT_GAP
+	local idx = math.floor((cx - 1) / step) + 1
+	local rem = (cx - 1) % step
+	if rem &gt;= GameConfig.PLOT_W then return nil end
+	if idx &lt; 1 or idx &gt; GameConfig.PLOT_COUNT then return nil end
+	return idx
+end
+
+-- empregos: unlock = reputacao minima do casal
+GameConfig.Jobs = {
+	{
+		id = "fruit", name = "Vendinha de Frutas", mode = "find",
+		payMin = 8, payMax = 14, items = 5, rep = 4, unlock = 0,
+		words = { "Manga", "Banana", "Uva", "Goiaba", "Pitanga", "Caju" },
+		desc = "Venda frutas na barraquinha da esquina.",
+	},
+	{
+		id = "market", name = "Supermercado", mode = "timing",
+		payMin = 18, payMax = 30, items = 4, rep = 10, unlock = 30,
+		desc = "Passe as compras no caixa sem errar o tempo.",
+	},
+	{
+		id = "delivery", name = "Entregas de Bike", mode = "find",
+		payMin = 40, payMax = 62, items = 4, rep = 18, unlock = 110,
+		words = { "Pacote", "Caixa", "Sacola", "Envelope", "Marmita", "Malote" },
+		desc = "Entregue o pacote no endereco certo.",
+	},
+	{
+		id = "cleaning", name = "Faxina de Escritorio", mode = "timing",
+		payMin = 70, payMax = 108, items = 5, rep = 28, unlock = 260,
+		desc = "Limpe cada sala no ritmo certo.",
+	},
+	{
+		id = "cook", name = "Cozinha do Bairro", mode = "timing",
+		payMin = 120, payMax = 180, items = 5, rep = 42, unlock = 520,
+		desc = "Prepare os pedidos na hora certa.",
+	},
+	{
+		id = "driver", name = "Motorista de App", mode = "find",
+		payMin = 190, payMax = 280, items = 4, rep = 60, unlock = 860,
+		words = { "Centro", "Rodoviaria", "Shopping", "Hospital", "Fabrica", "Escola" },
+		desc = "Ache o destino do passageiro.",
+	},
+	{
+		id = "realtor", name = "Corretor de Terrenos", mode = "timing",
+		payMin = 300, payMax = 430, items = 5, rep = 85, unlock = 1300,
+		desc = "Feche o negocio no tempo do cliente.",
+	},
+}
+
+function GameConfig.job_by_id(id)
+	for _, job in ipairs(GameConfig.Jobs) do
+		if job.id == id then return job end
+	end
+	return nil
+end
+
+-- moveis: boxes = { dx, dy, dz, w, h, d, bloco } em celulas a partir da celula clicada
+GameConfig.Furniture = {
+	{ id = "bed", name = "Cama", cost = 140, boxes = {
+		{ 0, 0, 0, 2, 1, 4, "d" }, { 0, 1, 0, 2, 1, 1, "a" }, { 0, 1, 1, 2, 1, 3, "c" },
+	} },
+	{ id = "table", name = "Mesa", cost = 90, boxes = { { 0, 0, 0, 2, 1, 3, "d" } } },
+	{ id = "chair", name = "Cadeira", cost = 45, boxes = {
+		{ 0, 0, 0, 1, 1, 1, "d" }, { 0, 1, 0, 1, 1, 1, "d" },
+	} },
+	{ id = "sofa", name = "Sofa", cost = 160, boxes = { { 0, 0, 0, 3, 2, 1, "e" } } },
+	{ id = "tv", name = "TV", cost = 200, boxes = { { 0, 0, 0, 2, 2, 1, "k" } } },
+	{ id = "plant", name = "Planta", cost = 40, boxes = {
+		{ 0, 0, 0, 1, 1, 1, "d" }, { 0, 1, 0, 1, 1, 1, "f" },
+	} },
+	{ id = "fence", name = "Cerca", cost = 30, boxes = { { 0, 0, 0, 3, 1, 1, "a" } } },
+	{ id = "pool", name = "Piscina", cost = 900, boxes = { { 0, 0, 0, 4, 1, 3, "j" } } },
+	{ id = "bbq", name = "Churrasqueira", cost = 320, boxes = {
+		{ 0, 0, 0, 2, 1, 1, "k" }, { 0, 1, 0, 2, 1, 1, "x" },
+	} },
+	{ id = "wardrobe", name = "Guarda-Roupa", cost = 220, boxes = { { 0, 0, 0, 2, 2, 1, "d" } } },
+}
+
+function GameConfig.furniture_by_id(id)
+	for _, item in ipairs(GameConfig.Furniture) do
+		if item.id == id then return item end
+	end
+	return nil
+end
+
+return GameConfig
+</ProtectedString>
+			</Properties>
+		</Item>
+		<Item class="ModuleScript" referent="RBX5">
+			<Properties>
+				<string name="Name">Net</string>
+				<ProtectedString name="Source">-- Net.luau
+local RS = game:GetService("ReplicatedStorage")
+local Net = {}
+
+Net.ACTION = "PixelAction"
+Net.SYNC = "PixelSync"
+
+function Net.server()
+	local fn = RS:FindFirstChild(Net.ACTION)
+	if not fn then
+		fn = Instance.new("RemoteFunction")
+		fn.Name = Net.ACTION
+		fn.Parent = RS
+	end
+	local ev = RS:FindFirstChild(Net.SYNC)
+	if not ev then
+		ev = Instance.new("RemoteEvent")
+		ev.Name = Net.SYNC
+		ev.Parent = RS
+	end
+	return { Action = fn, Sync = ev }
+end
+
+function Net.client()
+	local fn = RS:WaitForChild(Net.ACTION, 30)
+	local ev = RS:WaitForChild(Net.SYNC, 30)
+	return { Action = fn, Sync = ev }
+end
+
+return Net
+</ProtectedString>
+			</Properties>
+		</Item>
+		<Item class="ModuleScript" referent="RBX6">
+			<Properties>
+				<string name="Name">StreetMaps</string>
+				<ProtectedString name="Source">-- StreetMaps.luau
+-- geradores procedural de casas em voxel
+local RS = game:GetService("ReplicatedStorage")
+local Pixel = require(RS.PixelCore)
+
+local StreetMaps = {}
+
+-- casa/caixa: piso, paredes com porta e janelas, telhado em piramide de degraus
+function StreetMaps.block_spec(w, d, h, wall, roof, door, glass)
+	wall = wall or "a"
+	roof = roof or "t"
+	door = door or "q"
+	glass = glass or "j"
+
+	local roof_layers = math.floor(math.min(w, d) / 2)
+	if roof_layers &lt; 1 then roof_layers = 1 end
+	local door_x = math.floor((w + 1) / 2)
+	local window_y = math.max(3, h - 1)
+
+	local spec = {
+		nx = w,
+		ny = h + roof_layers,
+		nz = d,
+		palette = Pixel.Blocks,
+	}
+	spec.get = function(x, y, z)
+		if y &lt;= h then
+			if y == 1 then return "p" end
+			local ex = (x == 1 or x == w)
+			local ez = (z == 1 or z == d)
+			if not (ex or ez) then return nil end
+			if z == d and (x == door_x or x == door_x + 1) and (y == 2 or y == 3) then
+				return door
+			end
+			if y == window_y then
+				if ex and not ez and z % 2 == 0 then return glass end
+				if ez and not ex and x % 2 == 0 then return glass end
+			end
+			return wall
+		end
+		local k = y - h - 1
+		if x &gt; k and x &lt;= w - k and z &gt; k and z &lt;= d - k then
+			return roof
+		end
+		return nil
+	end
+	return spec
+end
+
+function StreetMaps.tree_spec(height)
+	local h = height or 4
+	local spec = { nx = 5, ny = h + 3, nz = 5, palette = Pixel.World }
+	spec.get = function(x, y, z)
+		if y &lt;= h then
+			if x == 3 and z == 3 then return "B" end
+			return nil
+		end
+		local k = y - h
+		local dx, dz = x - 3, z - 3
+		local r = 2.4 - (k - 1) * 0.6
+		if dx * dx + dz * dz &lt;= r * r then
+			if ((x * 31 + z * 17 + y * 7) % 5) &lt; 2 then return "f" end
+			return "F"
+		end
+		return nil
+	end
+	return spec
+end
+
+function StreetMaps.lamp_spec()
+	return {
+		nx = 1, ny = 7, nz = 1, palette = Pixel.World,
+		get = function(x, y, z)
+			if y == 7 then return "l" end
+			return "L"
+		end,
+	}
+end
+
+return StreetMaps
+</ProtectedString>
+			</Properties>
+		</Item>
+	</Item>
+	<Item class="ServerScriptService" referent="RBX13">
+		<Properties>
+			<string name="Name">ServerScriptService</string>
+		</Properties>
+		<Item class="Script" referent="RBX12">
+			<Properties>
+				<string name="Name">PixelServer</string>
+				<ProtectedString name="Source">-- init.server.luau  (Script principal do servidor)
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+
+local Net = require(RS.Net)
+local Config = require(RS.GameConfig)
+local World = require(script.World)
+local State = require(script.State)
+local Economy = require(script.Economy)
+local Build = require(script.Build)
+
+Build.bind(State)
+
+local remotes = Net.server()
+
+World.build()
+
+local function push_state(couple, except_player)
+	local snap = State.snapshot(couple)
+	for _, p in ipairs(State.members(couple)) do
+		if p ~= except_player then
+			remotes.Sync:FireClient(p, snap)
+		end
+	end
+end
+State.push = push_state
+
+local function assign_player(player)
+	local couple = State.find_open()
+	if couple then
+		State.join(couple, player)
+	else
+		couple = State.create(player)
+	end
+	Build.rebuild(couple)
+	World.refresh_signs(couple)
+	return couple
+end
+
+local handlers = {}
+
+function handlers.buy_plot(couple, payload)
+	local ok, err = Build.buy_plot(couple, payload.plot)
+	if not ok then return false, err end
+	World.refresh_signs(couple)
+	return true, State.snapshot(couple)
+end
+
+function handlers.set_cell(couple, payload)
+	local ok, err = Build.set_cell(couple, tonumber(payload.cx), tonumber(payload.cy), tonumber(payload.cz), payload.block)
+	if not ok then return false, err end
+	return true, State.snapshot(couple)
+end
+
+function handlers.clear_cell(couple, payload)
+	local ok, err = Build.clear_cell(couple, tonumber(payload.cx), tonumber(payload.cy), tonumber(payload.cz))
+	if not ok then return false, err end
+	return true, State.snapshot(couple)
+end
+
+function handlers.paint_walls(couple, payload)
+	local ok, res = Build.paint_walls(couple, payload.block)
+	if not ok then return false, res end
+	return true, State.snapshot(couple)
+end
+
+function handlers.demolish(couple, payload)
+	Build.demolish(couple)
+	return true, State.snapshot(couple)
+end
+
+function handlers.blueprint(couple, payload)
+	local ok, res = Build.blueprint(couple)
+	if not ok then return false, res end
+	return true, State.snapshot(couple)
+end
+
+function handlers.furniture(couple, payload)
+	local ok, err = Build.place_furniture(couple, payload.item, tonumber(payload.cx), tonumber(payload.cy) or 1, tonumber(payload.cz))
+	if not ok then return false, err end
+	return true, State.snapshot(couple)
+end
+
+function handlers.work(couple, payload, player)
+	local job = Economy.job_by_id(payload.job)
+	local result, err = Economy.work(couple, job, payload.items, payload.perfect)
+	if not result then return false, err end
+	return true, State.snapshot(couple), result
+end
+
+function handlers.state(couple)
+	return true, State.snapshot(couple)
+end
+
+remotes.Action.OnServerInvoke = function(player, action, payload)
+	local couple = State.get(player)
+	if not couple then return false, "sem casal" end
+	payload = type(payload) == "table" and payload or {}
+	local h = handlers[action]
+	if not h then return false, "acao desconhecida" end
+	local ok, a, b = h(couple, payload, player)
+	if ok then
+		push_state(couple, player)
+	end
+	return ok, a, b
+end
+
+Players.PlayerAdded:Connect(function(player)
+	local couple = assign_player(player)
+	remotes.Sync:FireClient(player, State.snapshot(couple))
+	push_state(couple, player)
+end)
+
+Players.PlayerRemoving:Connect(function(player)
+	State.leave(player)
+end)
+
+task.spawn(function()
+	while true do
+		task.wait(Config.SALARY_TICK)
+		for _, couple in pairs(State.couples) do
+			if State.count_members(couple) &gt; 0 then
+				couple.money += State.salary_of(couple)
+				State.touch(couple)
+				push_state(couple, nil)
+			end
+		end
+	end
+end)
+
+task.spawn(function()
+	while true do
+		task.wait(60)
+		for _, couple in pairs(State.couples) do
+			if couple.dirty then
+				State.save(couple)
+				couple.dirty = false
+			end
+		end
+	end
+end)
+
+game:BindToClose(function()
+	for _, couple in pairs(State.couples) do
+		State.save(couple)
+	end
+end)
+</ProtectedString>
+			</Properties>
+		<Item class="ModuleScript" referent="RBX8">
+			<Properties>
+				<string name="Name">World</string>
+				<ProtectedString name="Source">-- World.luau
+-- constroi a rua inteira, os lotes, as lojas de emprego, arvores e postes
+local RS = game:GetService("ReplicatedStorage")
+local Lighting = game:GetService("Lighting")
+local Pixel = require(RS.PixelCore)
+local Config = require(RS.GameConfig)
+local StreetMaps = require(RS.StreetMaps)
+
+local World = {}
+local V = Pixel.VOXEL
+local signs = {}
+
+local SHOP_WALLS = { "c", "e", "f", "g", "o", "b", "x" }
+local SHOP_ROOFS = { "t", "z", "t", "z", "t", "z", "t" }
+
+local function road_part(parent)
+	local nx = math.floor(Config.ROAD_LEN / V)
+	local spec = {
+		nx = nx, ny = 1, nz = 14, palette = Pixel.World,
+		get = function(x, y, z)
+			if z &lt;= 3 or z &gt;= 12 then
+				if z == 3 or z == 12 then return "c" end
+				return "C"
+			end
+			if (z == 7 or z == 8) and (math.floor((x - 1) / 2) % 3 == 0) then return "Y" end
+			if ((x * 7919 + z * 104729) % 97) &lt; 3 then return "S" end
+			return "A"
+		end,
+	}
+	Pixel.build(spec, Vector3.new(0, 0, -14), { parent = parent, name = "Rua" })
+end
+
+local function make_sign(parent, px, wx)
+	local price = Config.plot_price(px)
+
+	local post = Pixel.make_part(
+		parent, Vector3.new(0.5, 4, 0.5),
+		CFrame.new(wx + 2, 4, 13.2),
+		Color3.fromRGB(56, 56, 66), true, false
+	)
+	post.Name = "SignPost" .. px
+
+	local panel = Pixel.make_part(
+		parent, Vector3.new(6, 2.6, 0.4),
+		CFrame.new(wx + 2, 7.4, 13.2),
+		Color3.fromRGB(26, 24, 36), false, false
+	)
+	panel.Name = "SignPanel" .. px
+
+	local sg = Instance.new("SurfaceGui")
+	sg.Face = Enum.NormalId.Front
+	sg.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
+	sg.PixelsPerStud = 40
+	sg.Parent = panel
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.fromScale(1, 1)
+	lbl.BackgroundTransparency = 1
+	lbl.Font = Enum.Font.Code
+	lbl.TextScaled = true
+	lbl.TextColor3 = Color3.fromRGB(246, 208, 96)
+	lbl.Text = "LOTE " .. px .. "\nR$ " .. price
+	lbl.Parent = sg
+	signs[px] = lbl
+end
+
+local function plots_part(parent)
+	for px = 1, Config.PLOT_COUNT do
+		local wx = (px - 1) * (Config.PLOT_W + Config.PLOT_GAP) * Pixel.CELL
+		local spec = {
+			nx = Config.PLOT_W, ny = 1, nz = Config.PLOT_W, palette = Pixel.World,
+			get = function(x, y, z)
+				if x == 1 or x == Config.PLOT_W or z == 1 or z == Config.PLOT_W then return "D" end
+				if ((x * 37 + z * 61 + px * 13) % 29) &lt; 3 then return "g" end
+				return "G"
+			end,
+		}
+		Pixel.build(spec, Vector3.new(wx, 0, 14), { parent = parent, name = "Lote" .. px })
+		make_sign(parent, px, wx)
+	end
+end
+
+local function make_prompt(parent, job, x0)
+	local base = Pixel.make_part(
+		parent, Vector3.new(4, 2, 1),
+		CFrame.new(x0 + 10, 4.5, -12.6),
+		Color3.fromRGB(246, 208, 96), false, false
+	)
+	base.Transparency = 0.75
+	base.Name = "Station_" .. job.id
+
+	local prompt = Instance.new("ProximityPrompt")
+	prompt.ActionText = "Trabalhar"
+	prompt.ObjectText = job.name
+	prompt.HoldDuration = 0
+	prompt.MaxActivationDistance = 9
+	prompt.RequiresLineOfSight = false
+	prompt:SetAttribute("jobId", job.id)
+	prompt.Parent = base
+
+	local tag = Pixel.make_part(
+		parent, Vector3.new(1, 1, 1),
+		CFrame.new(x0 + 10, 15, -14),
+		Color3.fromRGB(255, 255, 255), false, false
+	)
+	tag.Transparency = 1
+	tag.CanQuery = false
+	tag.Name = "Tag_" .. job.id
+
+	local bg = Instance.new("BillboardGui")
+	bg.Size = UDim2.fromOffset(240, 54)
+	bg.StudsOffset = Vector3.new(0, 0, 0)
+	bg.MaxDistance = 110
+	bg.AlwaysOnTop = false
+	bg.Parent = tag
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.fromScale(1, 1)
+	lbl.BackgroundColor3 = Color3.fromRGB(26, 24, 36)
+	lbl.BackgroundTransparency = 0.15
+	lbl.BorderSizePixel = 0
+	lbl.Font = Enum.Font.Code
+	lbl.TextScaled = true
+	lbl.TextColor3 = Color3.fromRGB(236, 232, 248)
+	local lock = "BLOQUEADO (rep " .. job.unlock .. ")"
+	if job.unlock == 0 then
+		lock = "R$ " .. job.payMin .. "-" .. job.payMax
+	else
+		lock = "R$ " .. job.payMin .. "-" .. job.payMax .. " | rep " .. job.unlock
+	end
+	lbl.Text = job.name .. "\n" .. lock
+	lbl.Parent = bg
+end
+
+local function shops_part(parent)
+	for i, job in ipairs(Config.Jobs) do
+		local x0 = 14 + (i - 1) * 34
+		local spec = StreetMaps.block_spec(10, 12, 7, SHOP_WALLS[i] or "a", SHOP_ROOFS[i] or "t")
+		Pixel.build(spec, Vector3.new(x0, 0, -38), { parent = parent, name = "Loja" .. job.id })
+		make_prompt(parent, job, x0)
+	end
+end
+
+local function props_part(parent)
+	local function tree(pos)
+		Pixel.build(StreetMaps.tree_spec(4), Vector3.new(pos.X - 5, 0, pos.Z - 5), {
+			parent = parent, name = "Arvore",
+			no_collide = { F = true, f = true },
+		})
+	end
+
+	local function lamp(pos)
+		Pixel.build(StreetMaps.lamp_spec(), Vector3.new(pos.X - 1, 0, pos.Z - 1), {
+			parent = parent, name = "Poste",
+			on_part = function(part, c)
+				if c == "l" then
+					local light = Instance.new("PointLight")
+					light.Color = Color3.fromRGB(255, 232, 170)
+					light.Range = 22
+					light.Brightness = 2
+					light.Parent = part
+				end
+			end,
+		})
+	end
+
+	for i = 0, 9 do
+		local tx = 14 + i * 26
+		tree(Vector3.new(tx, 0, 12.5))
+		lamp(Vector3.new(tx + 13, 0, 12.5))
+		tree(Vector3.new(tx + 4, 0, -12.0))
+		lamp(Vector3.new(tx + 17, 0, -12.0))
+	end
+end
+
+local function spawn_part(parent)
+	local sp = Instance.new("SpawnLocation")
+	sp.Name = "SpawnInicio"
+	sp.Anchored = true
+	sp.Size = Vector3.new(6, 1, 6)
+	sp.Position = Vector3.new(6, 2.5, -11)
+	sp.Neutral = true
+	sp.Transparency = 0.35
+	sp.Color = Color3.fromRGB(46, 44, 60)
+	sp.TopSurface = Enum.SurfaceType.Smooth
+	sp.BottomSurface = Enum.SurfaceType.Smooth
+	sp.Parent = parent
+end
+
+function World.build()
+	Lighting.ClockTime = 14.5
+	Lighting.Brightness = 2
+	Lighting.Ambient = Color3.fromRGB(96, 96, 116)
+	Lighting.OutdoorAmbient = Color3.fromRGB(126, 126, 146)
+	Lighting.FogEnd = 400
+
+	local root = Instance.new("Folder")
+	root.Name = "Neighborhood"
+	root.Parent = workspace
+
+	local build = Instance.new("Folder")
+	build.Name = "PixelBuild"
+	build.Parent = workspace
+
+	road_part(root)
+	plots_part(root)
+	shops_part(root)
+	props_part(root)
+	spawn_part(root)
+end
+
+function World.refresh_signs(couple)
+	local names = {}
+	for uid in pairs(couple.members) do
+		local p = game:GetService("Players"):GetPlayerByUserId(uid)
+		if p then table.insert(names, p.Name) end
+	end
+	local label = #names &gt; 0 and table.concat(names, " &amp; ") or "Casal"
+	for px in pairs(couple.plots) do
+		local lbl = signs[px]
+		if lbl then
+			lbl.TextColor3 = Color3.fromRGB(126, 224, 132)
+			lbl.Text = "LOTE " .. px .. "\n" .. label
+		end
+	end
+end
+
+return World
+</ProtectedString>
+			</Properties>
+		</Item>
+		<Item class="ModuleScript" referent="RBX9">
+			<Properties>
+				<string name="Name">State</string>
+				<ProtectedString name="Source">-- State.luau
+-- casais (duplas), banco compartilhado, reputacao, lotes, persistencia
+local State = {}
+
+local Players = game:GetService("Players")
+local Config = require(game:GetService("ReplicatedStorage").GameConfig)
+
+local DataStoreService = game:GetService("DataStoreService")
+local store = nil
+pcall(function()
+	store = DataStoreService:GetDataStore("CasalPixel_v1")
+end)
+
+local couples = {}
+local by_user = {}
+
+State.couples = couples
+
+function State.get(player)
+	return by_user[player.UserId]
+end
+
+function State.members(couple)
+	local list = {}
+	for uid in pairs(couple.members) do
+		local p = Players:GetPlayerByUserId(uid)
+		if p then table.insert(list, p) end
+	end
+	return list
+end
+
+function State.count_members(couple)
+	local n = 0
+	for _ in pairs(couple.members) do n += 1 end
+	return n
+end
+
+function State.save(couple)
+	if not store then return end
+	local plots = {}
+	for px in pairs(couple.plots) do table.insert(plots, px) end
+	pcall(function()
+		store:SetAsync("couple_" .. couple.founder, {
+			money = couple.money,
+			rep = couple.rep,
+			plots = plots,
+			cells = couple.cells,
+			founder = couple.founder,
+			saved_at = os.time(),
+		})
+	end)
+end
+
+local function load(founder_id)
+	if not store then return nil end
+	local ok, data = pcall(function()
+		return store:GetAsync("couple_" .. founder_id)
+	end)
+	if ok and type(data) == "table" then return data end
+	return nil
+end
+
+function State.create(player)
+	local founder_id = player.UserId
+	local c = {
+		id = "c_" .. founder_id,
+		founder = founder_id,
+		members = {},
+		money = Config.START_MONEY,
+		rep = 0,
+		plots = {},
+		cells = {},
+		open = true,
+		dirty = false,
+	}
+	local saved = load(founder_id)
+	if saved then
+		c.money = tonumber(saved.money) or c.money
+		c.rep = tonumber(saved.rep) or c.rep
+		if type(saved.plots) == "table" then
+			for _, px in ipairs(saved.plots) do c.plots[tonumber(px)] = true end
+		end
+		if type(saved.cells) == "table" then
+			for k, v in pairs(saved.cells) do c.cells[k] = v end
+		end
+	end
+	couples[c.id] = c
+	State.join(c, player)
+	return c
+end
+
+function State.join(couple, player)
+	couple.members[player.UserId] = true
+	by_user[player.UserId] = couple
+	couple.open = (State.count_members(couple) &lt; 2)
+end
+
+function State.leave(player)
+	local uid = player.UserId
+	local c = by_user[uid]
+	by_user[uid] = nil
+	if not c then return end
+	c.members[uid] = nil
+	if State.count_members(c) == 0 then
+		State.save(c)
+		couples[c.id] = nil
+	else
+		c.open = true
+		State.save(c)
+	end
+end
+
+function State.find_open()
+	for _, c in pairs(couples) do
+		if c.open and State.count_members(c) &lt; 2 then return c end
+	end
+	return nil
+end
+
+function State.salary_of(couple)
+	return math.floor(6 + couple.rep / 25)
+end
+
+function State.snapshot(couple)
+	local plots = {}
+	for px in pairs(couple.plots) do table.insert(plots, px) end
+	table.sort(plots)
+	local partner = nil
+	for uid in pairs(couple.members) do
+		if uid ~= couple.founder then
+			local p = Players:GetPlayerByUserId(uid)
+			if p then partner = p.Name end
+		end
+	end
+	return {
+		money = couple.money,
+		rep = couple.rep,
+		plots = plots,
+		partner = partner,
+		salary = State.salary_of(couple),
+	}
+end
+
+function State.touch(couple)
+	couple.dirty = true
+end
+
+return State
+</ProtectedString>
+			</Properties>
+		</Item>
+		<Item class="ModuleScript" referent="RBX10">
+			<Properties>
+				<string name="Name">Economy</string>
+				<ProtectedString name="Source">-- Economy.luau
+-- pagamento dos empregos, reputacao e desbloqueio
+local RS = game:GetService("ReplicatedStorage")
+local Config = require(RS.GameConfig)
+
+local Economy = {}
+local rng = Random.new()
+
+function Economy.job_by_id(id)
+	return Config.job_by_id(id)
+end
+
+function Economy.unlocked(couple, job)
+	return couple.rep &gt;= job.unlock
+end
+
+function Economy.add(couple, amount)
+	couple.money = math.max(0, couple.money + amount)
+end
+
+function Economy.work(couple, job, items, perfect)
+	if not job then return nil, "emprego invalido" end
+	if not Economy.unlocked(couple, job) then return nil, "emprego bloqueado" end
+
+	local now = os.clock()
+	couple._last_work = couple._last_work or 0
+	if now - couple._last_work &lt; 1.2 then return nil, "espere um pouco" end
+	couple._last_work = now
+
+	items = math.clamp(math.floor(tonumber(items) or 1), 1, job.items)
+	local per = rng:NextInteger(job.payMin, job.payMax)
+	local payout = per * items
+	local rep = job.rep * items
+	if perfect then
+		payout = math.floor(payout * 1.35)
+		rep += 5
+	end
+	Economy.add(couple, payout)
+	couple.rep += rep
+
+	return { payout = payout, rep = rep }
+end
+
+return Economy
+</ProtectedString>
+			</Properties>
+		</Item>
+		<Item class="ModuleScript" referent="RBX11">
+			<Properties>
+				<string name="Name">Build</string>
+				<ProtectedString name="Source">-- Build.luau
+-- lotes, colocacao de blocos, pintura, casa pronta, demoliracao e moveis
+local RS = game:GetService("ReplicatedStorage")
+local Pixel = require(RS.PixelCore)
+local Config = require(RS.GameConfig)
+local StreetMaps = require(RS.StreetMaps)
+
+local Build = {}
+local State = nil
+local parts_of = {}
+
+local function get_folder()
+	local f = workspace:FindFirstChild("PixelBuild")
+	if not f then
+		f = Instance.new("Folder")
+		f.Name = "PixelBuild"
+		f.Parent = workspace
+	end
+	return f
+end
+
+function Build.bind(state)
+	State = state
+end
+
+local function cell_key(cx, cy, cz)
+	return cx .. ":" .. cy .. ":" .. cz
+end
+Build.cell_key = cell_key
+
+local function spawn_part(couple, cx, cy, cz, id)
+	local info = Pixel.Blocks[id]
+	if not info then return nil end
+	local p = Pixel.make_part(
+		get_folder(),
+		Vector3.new(Pixel.CELL, Pixel.CELL, Pixel.CELL),
+		CFrame.new(Pixel.world_of_cell(cx, cy, cz)),
+		info.color,
+		true,
+		true
+	)
+	p.Name = "px_" .. id
+	p:SetAttribute("pxcell", cell_key(cx, cy, cz))
+	p:SetAttribute("couple", couple.id)
+	p:SetAttribute("block", id)
+
+	local list = parts_of[couple.id]
+	if not list then
+		list = {}
+		parts_of[couple.id] = list
+	end
+	list[cell_key(cx, cy, cz)] = p
+	return p
+end
+
+function Build.rebuild(couple)
+	-- limpa Parts antigos do casal (rejoin no mesmo servidor)
+	for _, obj in ipairs(get_folder():GetChildren()) do
+		if obj:GetAttribute("couple") == couple.id then
+			obj:Destroy()
+		end
+	end
+	local list = {}
+	parts_of[couple.id] = list
+	for k, id in pairs(couple.cells) do
+		local cx, cy, cz = string.match(k, "(%-?%d+):(%-?%d+):(%-?%d+)")
+		if cx then
+			spawn_part(couple, tonumber(cx), tonumber(cy), tonumber(cz), id)
+		end
+	end
+end
+
+function Build.owns_cell(couple, cx, cz)
+	local px = Config.plot_of_cell(cx, cz)
+	return px ~= nil and couple.plots[px] == true
+end
+
+function Build.set_cell(couple, cx, cy, cz, id)
+	if type(cx) ~= "number" or type(cy) ~= "number" or type(cz) ~= "number" then
+		return false, "celula invalida"
+	end
+	local info = Pixel.Blocks[id]
+	if not info then return false, "bloco invalido" end
+	if cy &lt; 1 or cy &gt; Config.MAX_BUILD_Y then return false, "altura fora do limite" end
+	if not Build.owns_cell(couple, cx, cz) then return false, "voce nao e dono desse lote" end
+	local k = cell_key(cx, cy, cz)
+	if couple.cells[k] then return false, "celula ocupada" end
+	if couple.money &lt; info.cost then return false, "sem dinheiro" end
+
+	couple.money -= info.cost
+	couple.cells[k] = id
+	spawn_part(couple, cx, cy, cz, id)
+	State.touch(couple)
+	return true
+end
+
+function Build.clear_cell(couple, cx, cy, cz)
+	if type(cx) ~= "number" or type(cy) ~= "number" or type(cz) ~= "number" then
+		return false, "celula invalida"
+	end
+	if not Build.owns_cell(couple, cx, cz) then return false, "voce nao e dono desse lote" end
+	local k = cell_key(cx, cy, cz)
+	local id = couple.cells[k]
+	if not id then return false, "nada aqui" end
+
+	couple.cells[k] = nil
+	local list = parts_of[couple.id]
+	if list and list[k] then
+		if list[k].Parent then list[k]:Destroy() end
+		list[k] = nil
+	end
+	local info = Pixel.Blocks[id]
+	couple.money += math.floor(info.cost * 0.5)
+	State.touch(couple)
+	return true
+end
+
+function Build.paint_walls(couple, new_id)
+	local info = Pixel.Blocks[new_id]
+	if not info or info.cat ~= "wall" then return false, "cor invalida para pintura" end
+	local targets = {}
+	for k, id in pairs(couple.cells) do
+		local old = Pixel.Blocks[id]
+		if old and old.cat == "wall" and id ~= new_id then
+			table.insert(targets, k)
+		end
+	end
+	if #targets == 0 then return false, "nao ha paredes para pintar" end
+	if couple.money &lt; #targets then return false, "pintura custa R$ " .. #targets end
+
+	couple.money -= #targets
+	local list = parts_of[couple.id]
+	for _, k in ipairs(targets) do
+		couple.cells[k] = new_id
+		local p = list and list[k]
+		if p and p.Parent then
+			p.Color = info.color
+			p.Name = "px_" .. new_id
+			p:SetAttribute("block", new_id)
+		end
+	end
+	State.touch(couple)
+	return true, #targets
+end
+
+function Build.demolish(couple)
+	local list = parts_of[couple.id] or {}
+	for k, p in pairs(list) do
+		if p and p.Parent then p:Destroy() end
+		list[k] = nil
+	end
+	couple.cells = {}
+	State.touch(couple)
+	return true
+end
+
+function Build.buy_plot(couple, px)
+	px = tonumber(px)
+	if not px or px ~= math.floor(px) then return false, "lote invalido" end
+	if px &lt; 1 or px &gt; Config.PLOT_COUNT then return false, "lote invalido" end
+	if couple.plots[px] then return false, "esse lote ja e seu" end
+	local price = Config.plot_price(px)
+	if couple.money &lt; price then return false, "faltam R$ " .. (price - couple.money) end
+	couple.money -= price
+	couple.plots[px] = true
+	State.touch(couple)
+	return true, price
+end
+
+function Build.blueprint(couple)
+	local px = nil
+	for p in pairs(couple.plots) do
+		if px == nil or p &lt; px then px = p end
+	end
+	if not px then return false, "compre um lote primeiro" end
+
+	local ox, oz = Config.plot_cell_origin(px)
+	local c0x = ox + math.floor((Config.PLOT_W - 8) / 2)
+	local c0z = oz + math.floor((Config.PLOT_W - 6) / 2)
+	local spec = StreetMaps.block_spec(8, 6, 6, "a", "t")
+	local total = 0
+	local cells = {}
+	for y = 1, spec.ny do
+		for z = 1, spec.nz do
+			for x = 1, spec.nx do
+				local c = spec.get(x, y, z)
+				if c and Pixel.Blocks[c] then
+					local cx, cy, cz = c0x + x - 1, y, c0z + z - 1
+					if not couple.cells[cell_key(cx, cy, cz)] then
+						total += Pixel.Blocks[c].cost
+						table.insert(cells, { cx, cy, cz, c })
+					end
+				end
+			end
+		end
+	end
+	if #cells == 0 then return false, "sem espaco livre nesse lote" end
+	if couple.money &lt; total then return false, "a casa custa R$ " .. total end
+
+	couple.money -= total
+	for _, c in ipairs(cells) do
+		couple.cells[cell_key(c[1], c[2], c[3])] = c[4]
+		spawn_part(couple, c[1], c[2], c[3], c[4])
+	end
+	State.touch(couple)
+	return true, total
+end
+
+function Build.place_furniture(couple, item_id, cx, cy, cz)
+	local item = Config.furniture_by_id(item_id)
+	if not item then return false, "item invalido" end
+	if type(cx) ~= "number" or type(cz) ~= "number" then return false, "celula invalida" end
+	if not Build.owns_cell(couple, cx, cz) then return false, "voce nao e dono desse lote" end
+	if couple.money &lt; item.cost then return false, "sem dinheiro" end
+
+	for _, b in ipairs(item.boxes) do
+		local bx, bz = cx + b[1], cz + b[3]
+		for ix = 0, b[4] - 1 do
+			for iz = 0, b[6] - 1 do
+				if not Build.owns_cell(couple, bx + ix, bz + iz) then
+					return false, "a peca passa do seu terreno"
+				end
+			end
+		end
+	end
+
+	couple.money -= item.cost
+	local list = parts_of[couple.id]
+	if not list then
+		list = {}
+		parts_of[couple.id] = list
+	end
+	for _, b in ipairs(item.boxes) do
+		local info = Pixel.Blocks[b[7]]
+		if info then
+			local center = Vector3.new(
+				(cx - 1 + b[1] + b[4] * 0.5) * Pixel.CELL,
+				(cy + b[2] + b[5] * 0.5) * Pixel.CELL,
+				(cz - 1 + b[3] + b[6] * 0.5) * Pixel.CELL
+			)
+			local p = Pixel.make_part(
+				get_folder(),
+				Vector3.new(b[4] * Pixel.CELL, b[5] * Pixel.CELL, b[6] * Pixel.CELL),
+				CFrame.new(center),
+				info.color,
+				true,
+				true
+			)
+			p.Name = "furn_" .. item.id
+			p:SetAttribute("couple", couple.id)
+			p:SetAttribute("furniture", item.id)
+		end
+	end
+	State.touch(couple)
+	return true
+end
+
+return Build
+</ProtectedString>
+			</Properties>
+		</Item>
+		</Item>
+	</Item>
+	<Item class="ServerStorage" referent="RBX14">
+		<Properties>
+			<string name="Name">ServerStorage</string>
+		</Properties>
+	</Item>
+	<Item class="StarterPlayer" referent="RBX21">
+		<Properties>
+			<string name="Name">StarterPlayer</string>
+		</Properties>
+		<Item class="StarterPlayerScripts" referent="RBX19">
+			<Properties>
+				<string name="Name">StarterPlayerScripts</string>
+			</Properties>
+			<Item class="LocalScript" referent="RBX18">
+				<Properties>
+					<string name="Name">PixelClient</string>
+					<ProtectedString name="Source">-- init.client.luau  (LocalScript principal do cliente)
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local ProximityPromptService = game:GetService("ProximityPromptService")
+
+local Net = require(RS.Net)
+local UiKit = require(script.UiKit)
+local JobWindow = require(script.JobWindow)
+local BuildWindow = require(script.BuildWindow)
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+local remotes = Net.client()
+
+local state = { money = 0, rep = 0, plots = {}, salary = 0, partner = nil }
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "PixelHud"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = playerGui
+
+local lbl_money, lbl_rep, lbl_salary, lbl_couple
+
+local function refresh_top()
+	if lbl_money then lbl_money.Text = "R$ " .. state.money end
+	if lbl_rep then lbl_rep.Text = "REP " .. state.rep end
+	if lbl_salary then lbl_salary.Text = "SALARIO +" .. state.salary .. "/45s" end
+	if lbl_couple then
+		if state.partner then
+			lbl_couple.Text = player.Name .. " &amp; " .. state.partner
+		else
+			lbl_couple.Text = player.Name .. " (solo)"
+		end
+	end
+end
+
+local function merge(snap)
+	if type(snap) ~= "table" then return end
+	state.money = snap.money or state.money
+	state.rep = snap.rep or state.rep
+	state.plots = snap.plots or state.plots
+	state.salary = snap.salary or state.salary
+	state.partner = snap.partner
+	refresh_top()
+	BuildWindow.refresh()
+end
+
+local top = UiKit.frame(gui, {
+	size = UDim2.fromOffset(760, 46),
+	position = UDim2.new(0.5, -380, 0, 10),
+})
+lbl_money = UiKit.label(top, "R$ 0", {
+	size = UDim2.fromOffset(170, 46), position = UDim2.fromOffset(14, 0),
+	text_size = 24, color = UiKit.accent,
+})
+lbl_rep = UiKit.label(top, "REP 0", {
+	size = UDim2.fromOffset(120, 46), position = UDim2.fromOffset(196, 0),
+	text_size = 20, color = UiKit.gold,
+})
+lbl_salary = UiKit.label(top, "SALARIO +0/45s", {
+	size = UDim2.fromOffset(200, 46), position = UDim2.fromOffset(326, 0),
+	text_size = 15, color = UiKit.text,
+})
+lbl_couple = UiKit.label(top, "", {
+	size = UDim2.fromOffset(220, 46), position = UDim2.fromOffset(534, 0),
+	text_size = 15, color = UiKit.dim, align = Enum.TextXAlignment.Right,
+})
+
+UiKit.button(gui, "EMPREGOS", {
+	size = UDim2.fromOffset(150, 46),
+	position = UDim2.new(0, 16, 1, -66),
+	text_size = 18, color = UiKit.panel2,
+}, function()
+	JobWindow.open_list()
+end)
+
+UiKit.button(gui, "CONSTRUIR", {
+	size = UDim2.fromOffset(150, 46),
+	position = UDim2.new(0, 174, 1, -66),
+	text_size = 18, color = UiKit.panel2,
+}, function()
+	BuildWindow.toggle_panel()
+end)
+
+UiKit.label(gui, "Siga a calcada, ache as placas dos empregos e aperte E para trabalhar.", {
+	size = UDim2.fromOffset(700, 26),
+	position = UDim2.new(0.5, -350, 1, -26),
+	text_size = 15, color = UiKit.dim, align = Enum.TextXAlignment.Center,
+})
+
+JobWindow.init(gui, state, remotes, merge)
+BuildWindow.init(gui, state, remotes, merge)
+
+remotes.Sync.OnClientEvent:Connect(merge)
+
+local ok, snap = remotes.Action:InvokeServer("state")
+if ok then merge(snap) end
+
+ProximityPromptService.PromptTriggered:Connect(function(prompt)
+	local job_id = prompt:GetAttribute("jobId")
+	if job_id then
+		JobWindow.open_list()
+	end
+end)
+</ProtectedString>
+				</Properties>
+			<Item class="ModuleScript" referent="RBX15">
+				<Properties>
+					<string name="Name">UiKit</string>
+					<ProtectedString name="Source">-- UiKit.luau
+local UiKit = {}
+
+UiKit.panel = Color3.fromRGB(26, 24, 36)
+UiKit.panel2 = Color3.fromRGB(42, 38, 58)
+UiKit.border = Color3.fromRGB(96, 84, 136)
+UiKit.text = Color3.fromRGB(236, 232, 248)
+UiKit.dim = Color3.fromRGB(150, 144, 176)
+UiKit.accent = Color3.fromRGB(126, 224, 132)
+UiKit.gold = Color3.fromRGB(246, 208, 96)
+UiKit.danger = Color3.fromRGB(232, 122, 132)
+UiKit.font = Enum.Font.Code
+
+function UiKit.frame(parent, props)
+	props = props or {}
+	local f = Instance.new("Frame")
+	f.Name = props.name or "frame"
+	f.BackgroundColor3 = props.color or UiKit.panel
+	f.BorderSizePixel = 0
+	f.Size = props.size or UDim2.fromOffset(100, 100)
+	f.Position = props.position or UDim2.fromOffset(0, 0)
+	f.AnchorPoint = props.anchor or Vector2.new(0, 0)
+	f.ClipsDescendants = props.clip or false
+	if props.border ~= false then
+		local s = Instance.new("UIStroke")
+		s.Color = props.stroke or UiKit.border
+		s.Thickness = props.thickness or 3
+		s.Parent = f
+	end
+	f.Parent = parent
+	return f
+end
+
+function UiKit.label(parent, text, props)
+	props = props or {}
+	local l = Instance.new("TextLabel")
+	l.BackgroundTransparency = 1
+	l.Size = props.size or UDim2.new(1, -16, 0, 24)
+	l.Position = props.position or UDim2.fromOffset(8, 0)
+	l.Font = props.font or UiKit.font
+	l.TextSize = props.text_size or 16
+	l.TextColor3 = props.color or UiKit.text
+	l.TextXAlignment = props.align or Enum.TextXAlignment.Left
+	l.Text = text
+	l.Parent = parent
+	return l
+end
+
+function UiKit.button(parent, text, props, onclick)
+	props = props or {}
+	local b = Instance.new("TextButton")
+	b.AutoButtonColor = false
+	b.BackgroundColor3 = props.color or UiKit.panel2
+	b.BorderSizePixel = 0
+	b.Font = UiKit.font
+	b.TextSize = props.text_size or 15
+	b.TextColor3 = props.text_color or UiKit.text
+	b.Text = text
+	b.Size = props.size or UDim2.fromOffset(120, 36)
+	b.Position = props.position or UDim2.fromOffset(0, 0)
+	b.AnchorPoint = props.anchor or Vector2.new(0, 0)
+	local s = Instance.new("UIStroke")
+	s.Color = props.stroke or UiKit.border
+	s.Thickness = 2
+	s.Parent = b
+	local base = props.color or UiKit.panel2
+	b.MouseEnter:Connect(function() b.BackgroundColor3 = props.hover or UiKit.border end)
+	b.MouseLeave:Connect(function() b.BackgroundColor3 = base end)
+	if onclick then b.Activated:Connect(onclick) end
+	b.Parent = parent
+	return b
+end
+
+function UiKit.clear(frame, keep_names)
+	keep_names = keep_names or {}
+	for _, c in ipairs(frame:GetChildren()) do
+		if not keep_names[c.Name] then c:Destroy() end
+	end
+end
+
+return UiKit
+</ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX16">
+				<Properties>
+					<string name="Name">JobWindow</string>
+					<ProtectedString name="Source">-- JobWindow.luau
+-- lista de empregos + minigames (find / timing)
+local JobWindow = {}
+
+local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local RS = game:GetService("ReplicatedStorage")
+local Config = require(RS.GameConfig)
+local UiKit = require(script.Parent.UiKit)
+
+local gui, state, remotes, on_snapshot
+local root = nil
+
+function JobWindow.init(parent_gui, state_ref, remotes_ref, apply_snapshot)
+	gui = parent_gui
+	state = state_ref
+	remotes = remotes_ref
+	on_snapshot = apply_snapshot
+end
+
+local function close_root()
+	if root then
+		root:Destroy()
+		root = nil
+	end
+end
+
+local function resolve(f, job, hits, rounds)
+	UiKit.clear(f, { title = true, close = true })
+	local back = function()
+		JobWindow.open_list()
+	end
+	if hits &lt;= 0 then
+		UiKit.label(f, "Nao rendeu nada dessa vez.", {
+			size = UDim2.fromOffset(440, 40), position = UDim2.fromOffset(40, 130),
+			color = UiKit.danger, text_size = 20, align = Enum.TextXAlignment.Center,
+		})
+		UiKit.button(f, "VOLTAR", { size = UDim2.fromOffset(180, 44), position = UDim2.fromOffset(170, 230) }, back)
+		return
+	end
+
+	local ok, snap, result = remotes.Action:InvokeServer("work", { job = job.id, items = hits, perfect = hits &gt;= rounds })
+	if not ok then
+		UiKit.label(f, "Nao deu: " .. tostring(snap), {
+			size = UDim2.fromOffset(440, 40), position = UDim2.fromOffset(40, 130),
+			color = UiKit.danger, text_size = 18, align = Enum.TextXAlignment.Center,
+		})
+		UiKit.button(f, "VOLTAR", { size = UDim2.fromOffset(180, 44), position = UDim2.fromOffset(170, 230) }, back)
+		return
+	end
+	if on_snapshot then on_snapshot(snap) end
+
+	local payout = result and result.payout or 0
+	local rep = result and result.rep or 0
+	UiKit.label(f, "Ganhou R$ " .. payout, {
+		size = UDim2.fromOffset(440, 46), position = UDim2.fromOffset(40, 100),
+		color = UiKit.accent, text_size = 30, align = Enum.TextXAlignment.Center,
+	})
+	UiKit.label(f, "Reputacao +" .. rep .. "   (" .. hits .. "/" .. rounds .. ")", {
+		size = UDim2.fromOffset(440, 30), position = UDim2.fromOffset(40, 150),
+		color = UiKit.gold, text_size = 18, align = Enum.TextXAlignment.Center,
+	})
+	UiKit.button(f, "VOLTAR", { size = UDim2.fromOffset(180, 44), position = UDim2.fromOffset(170, 230) }, back)
+end
+
+local function run_find(f, job)
+	local rng = Random.new()
+	local rounds = job.items
+	local done, hits = 0, 0
+	local buttons = {}
+	local target = ""
+	local active = false
+	local round_id = 0
+
+	local lbl_target = UiKit.label(f, "Ache o item pedido.", {
+		size = UDim2.fromOffset(380, 30), position = UDim2.fromOffset(24, 54),
+		text_size = 20, color = UiKit.gold,
+	})
+	local lbl_info = UiKit.label(f, "0/" .. rounds, {
+		size = UDim2.fromOffset(90, 30), position = UDim2.fromOffset(400, 54),
+		text_size = 16, align = Enum.TextXAlignment.Right,
+	})
+
+	local function finish()
+		if root == f then resolve(f, job, hits, rounds) end
+	end
+
+	local function next_round()
+		if root ~= f then return end
+		if done &gt;= rounds then return finish() end
+		round_id += 1
+		local my = round_id
+
+		local opts = {}
+		for _, w in ipairs(job.words) do table.insert(opts, w) end
+		for i = #opts, 2, -1 do
+			local j = rng:NextInteger(1, i)
+			opts[i], opts[j] = opts[j], opts[i]
+		end
+		target = opts[rng:NextInteger(1, #opts)]
+		lbl_target.Text = "Ache: " .. target
+
+		for i, b in ipairs(buttons) do
+			local w = opts[i] or "---"
+			b.Text = w
+			b:SetAttribute("word", w)
+			b.BackgroundColor3 = UiKit.panel2
+		end
+		active = true
+
+		task.delay(2.5, function()
+			if my ~= round_id or not active then return end
+			active = false
+			done += 1
+			for _, b in ipairs(buttons) do
+				if b:GetAttribute("word") == target then
+					b.BackgroundColor3 = UiKit.danger
+				end
+			end
+			lbl_info.Text = hits .. "/" .. rounds
+			task.wait(0.35)
+			if root == f then next_round() end
+		end)
+	end
+
+	local function guess(b)
+		if not active then return end
+		active = false
+		round_id += 1
+		done += 1
+		if b:GetAttribute("word") == target then
+			hits += 1
+			b.BackgroundColor3 = UiKit.accent
+		else
+			b.BackgroundColor3 = UiKit.danger
+		end
+		lbl_info.Text = hits .. "/" .. rounds
+		task.delay(0.25, function()
+			if root == f then next_round() end
+		end)
+	end
+
+	for i = 1, 6 do
+		local col = (i - 1) % 3
+		local row = math.floor((i - 1) / 3)
+		local b
+		b = UiKit.button(f, "---", {
+			size = UDim2.fromOffset(146, 74),
+			position = UDim2.fromOffset(24 + col * 158, 100 + row * 86),
+			text_size = 18,
+		}, function() guess(b) end)
+		buttons[i] = b
+	end
+
+	next_round()
+end
+
+local function run_timing(f, job)
+	local rng = Random.new()
+	local rounds = job.items
+	local done, hits = 0, 0
+	local running = false
+	local t0 = 0
+	local zone_lo, zone_hi = 0.2, 0.42
+	local begin_round
+
+	UiKit.label(f, "Pare o ponteiro na area verde.", {
+		size = UDim2.fromOffset(380, 30), position = UDim2.fromOffset(24, 54),
+		text_size = 18, color = UiKit.gold,
+	})
+	local lbl_info = UiKit.label(f, "0/" .. rounds, {
+		size = UDim2.fromOffset(90, 30), position = UDim2.fromOffset(400, 54),
+		text_size = 16, align = Enum.TextXAlignment.Right,
+	})
+
+	local bar = UiKit.frame(f, {
+		size = UDim2.fromOffset(440, 46), position = UDim2.fromOffset(40, 120),
+		color = UiKit.panel2, border = true, thickness = 2,
+	})
+	local zone = UiKit.frame(bar, {
+		size = UDim2.new(0.22, 0, 1, 0), position = UDim2.new(0.2, 0, 0, 0),
+		color = UiKit.accent, border = false,
+	})
+	local marker = UiKit.frame(bar, {
+		size = UDim2.fromOffset(8, 46), position = UDim2.fromOffset(0, 0),
+		color = UiKit.gold, border = false,
+	})
+
+	local function pos_of(t)
+		local phase = (t / 1.1) % 2
+		if phase &lt;= 1 then return phase end
+		return 2 - phase
+	end
+
+	local function end_round()
+		done += 1
+		lbl_info.Text = hits .. "/" .. rounds
+		task.wait(0.3)
+		marker.BackgroundColor3 = UiKit.gold
+		if root ~= f then return end
+		if done &gt;= rounds then
+			resolve(f, job, hits, rounds)
+		else
+			begin_round()
+		end
+	end
+
+	local function press()
+		if not running then return end
+		running = false
+		local p = pos_of(os.clock() - t0)
+		marker.Position = UDim2.new(p, -4, 0, 0)
+		if p &gt;= zone_lo and p &lt;= zone_hi then
+			hits += 1
+			marker.BackgroundColor3 = UiKit.accent
+		else
+			marker.BackgroundColor3 = UiKit.danger
+		end
+		task.spawn(end_round)
+	end
+
+	begin_round = function()
+		if root ~= f then return end
+		if done &gt;= rounds then return resolve(f, job, hits, rounds) end
+		zone_lo = rng:NextNumber(0.05, 0.70)
+		zone_hi = zone_lo + 0.22
+		zone.Position = UDim2.new(zone_lo, 0, 0, 0)
+		zone.Size = UDim2.new(0.22, 0, 1, 0)
+		t0 = os.clock()
+		running = true
+	end
+
+	UiKit.button(f, "PARAR", {
+		size = UDim2.fromOffset(200, 52), position = UDim2.fromOffset(160, 230),
+		text_size = 22, color = UiKit.gold, text_color = UiKit.panel,
+	}, press)
+
+	local conn = RunService.RenderStepped:Connect(function()
+		if root ~= f then
+			conn:Disconnect()
+			return
+		end
+		if not running then return end
+		local dt = os.clock() - t0
+		marker.Position = UDim2.new(pos_of(dt), -4, 0, 0)
+		if dt &gt; 4.5 then
+			running = false
+			marker.BackgroundColor3 = UiKit.danger
+			task.spawn(end_round)
+		end
+	end)
+
+	local input_conn = UIS.InputBegan:Connect(function(input, gpe)
+		if gpe then return end
+		if input.KeyCode == Enum.KeyCode.Space then press() end
+	end)
+
+	f.Destroying:Connect(function()
+		conn:Disconnect()
+		input_conn:Disconnect()
+	end)
+
+	begin_round()
+end
+
+function JobWindow.start(job)
+	close_root()
+	local f = UiKit.frame(gui, {
+		size = UDim2.fromOffset(520, 380),
+		position = UDim2.new(0.5, -260, 0.5, -190),
+	})
+	root = f
+	local title = UiKit.label(f, job.name, {
+		size = UDim2.fromOffset(420, 36), position = UDim2.fromOffset(20, 12),
+		text_size = 22, color = UiKit.gold,
+	})
+	title.Name = "title"
+	local close = UiKit.button(f, "X", {
+		size = UDim2.fromOffset(36, 36), position = UDim2.new(1, -48, 0, 10),
+		color = UiKit.danger, text_color = UiKit.text,
+	}, function() close_root() end)
+	close.Name = "close"
+
+	if job.mode == "find" then
+		run_find(f, job)
+	else
+		run_timing(f, job)
+	end
+end
+
+function JobWindow.open_list()
+	close_root()
+	local f = UiKit.frame(gui, {
+		size = UDim2.fromOffset(540, 540),
+		position = UDim2.new(0.5, -270, 0.5, -270),
+	})
+	root = f
+	local title = UiKit.label(f, "EMPREGOS DO CASAL", {
+		size = UDim2.fromOffset(420, 34), position = UDim2.fromOffset(18, 12),
+		text_size = 22, color = UiKit.gold,
+	})
+	title.Name = "title"
+	local close = UiKit.button(f, "X", {
+		size = UDim2.fromOffset(36, 36), position = UDim2.new(1, -48, 0, 10),
+		color = UiKit.danger, text_color = UiKit.text,
+	}, function() close_root() end)
+	close.Name = "close"
+
+	local y = 54
+	for _, job in ipairs(Config.Jobs) do
+		local unlocked = state.rep &gt;= job.unlock
+		local row = UiKit.frame(f, {
+			size = UDim2.new(1, -32, 0, 58), position = UDim2.fromOffset(16, y),
+			color = UiKit.panel2, border = true, thickness = 2,
+		})
+		local txt = job.name .. "  R$ " .. job.payMin .. "-" .. job.payMax .. "  +" .. job.rep .. " rep"
+		if not unlocked then
+			txt = txt .. "  (rep " .. job.unlock .. ")"
+		end
+		UiKit.label(row, txt, {
+			size = UDim2.new(1, -150, 0, 28), position = UDim2.fromOffset(10, 4),
+			text_size = 14, color = unlocked and UiKit.text or UiKit.dim,
+		})
+		UiKit.label(row, job.desc, {
+			size = UDim2.new(1, -150, 0, 20), position = UDim2.fromOffset(10, 32),
+			text_size = 12, color = UiKit.dim,
+		})
+		UiKit.button(row, unlocked and "JOGAR" or "BLOQUEADO", {
+			size = UDim2.fromOffset(116, 38),
+			position = UDim2.new(1, -126, 0.5, -19),
+			color = unlocked and UiKit.accent or UiKit.panel,
+			text_color = unlocked and UiKit.panel or UiKit.dim,
+			text_size = 14,
+		}, function()
+			if state.rep &gt;= job.unlock then
+				JobWindow.start(job)
+			end
+		end)
+		y += 62
+	end
+end
+
+return JobWindow
+</ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX17">
+				<Properties>
+					<string name="Name">BuildWindow</string>
+					<ProtectedString name="Source">-- BuildWindow.luau
+-- painel de construcao + raycaster de blocos (modo construcao)
+local BuildWindow = {}
+
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local RS = game:GetService("ReplicatedStorage")
+local Config = require(RS.GameConfig)
+local Pixel = require(RS.PixelCore)
+local StreetMaps = require(RS.StreetMaps)
+local UiKit = require(script.Parent.UiKit)
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local gui, state, remotes, on_snapshot
+local panel = nil
+local building = false
+local erase = false
+local block = "a"
+local furniture = nil
+local ghost = nil
+local render_conn = nil
+local input_conn = nil
+local hint_label = nil
+local hint_token = 0
+local last_demolish = 0
+
+local BLOCK_ORDER = { "a", "b", "c", "d", "e", "f", "g", "o", "x", "k", "j", "q", "t", "z", "p" }
+
+function BuildWindow.init(parent_gui, state_ref, remotes_ref, apply_snapshot)
+	gui = parent_gui
+	state = state_ref
+	remotes = remotes_ref
+	on_snapshot = apply_snapshot
+
+	hint_label = UiKit.label(gui, "", {
+		size = UDim2.fromOffset(720, 30),
+		position = UDim2.new(0.5, -360, 1, -70),
+		text_size = 18,
+		align = Enum.TextXAlignment.Center,
+	})
+end
+
+function BuildWindow.hint(text, bad)
+	if not hint_label then return end
+	hint_token += 1
+	local my = hint_token
+	hint_label.Text = text
+	hint_label.TextColor3 = bad and UiKit.danger or UiKit.accent
+	task.delay(2.6, function()
+		if my == hint_token then hint_label.Text = "" end
+	end)
+end
+
+local function has_plot(px)
+	return table.find(state.plots, px) ~= nil
+end
+
+local function owns_cell(cx, cz)
+	local px = Config.plot_of_cell(cx, cz)
+	return px ~= nil and table.find(state.plots, px) ~= nil
+end
+
+local function next_plot()
+	for px = 1, Config.PLOT_COUNT do
+		if not has_plot(px) then return px end
+	end
+	return nil
+end
+
+local function blueprint_cost()
+	local spec = StreetMaps.block_spec(8, 6, 6, "a", "t")
+	local total = 0
+	for y = 1, spec.ny do
+		for z = 1, spec.nz do
+			for x = 1, spec.nx do
+				local c = spec.get(x, y, z)
+				if c and Pixel.Blocks[c] then
+					total += Pixel.Blocks[c].cost
+				end
+			end
+		end
+	end
+	return total
+end
+
+local function is_light(c)
+	return (0.299 * c.R + 0.587 * c.G + 0.114 * c.B) &gt; 0.5
+end
+
+local function pick_cell()
+	local cam = workspace.CurrentCamera
+	if not cam then return nil end
+	local m = UIS:GetMouseLocation()
+	local ray = cam:ViewportPointToRay(m.X, m.Y)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local filter = {}
+	if ghost then table.insert(filter, ghost) end
+	if player.Character then table.insert(filter, player.Character) end
+	params.FilterDescendantsInstances = filter
+	local hit = workspace:Raycast(ray.Origin, ray.Direction * 400, params)
+	if not hit then return nil end
+
+	local attr = hit.Instance:GetAttribute("pxcell")
+	if attr then
+		local cx, cy, cz = string.match(attr, "(%-?%d+):(%-?%d+):(%-?%d+)")
+		cx, cy, cz = tonumber(cx), tonumber(cy), tonumber(cz)
+		if not cx then return nil end
+		local n = hit.Normal
+		if math.abs(n.Y) &gt;= math.abs(n.X) and math.abs(n.Y) &gt;= math.abs(n.Z) then
+			cy += (n.Y &gt; 0) and 1 or -1
+		elseif math.abs(n.X) &gt;= math.abs(n.Z) then
+			cx += (n.X &gt; 0) and 1 or -1
+		else
+			cz += (n.Z &gt; 0) and 1 or -1
+		end
+		return cx, cy, cz, attr, hit.Instance
+	end
+
+	local p = hit.Position + hit.Normal * 0.5
+	local cx, _, cz = Pixel.cell_of_world(p)
+	return cx, 1, cz, nil, hit.Instance
+end
+
+local function far_from_character(cx, cz)
+	local char = player.Character
+	if not char then return false end
+	local root = char:FindFirstChild("HumanoidRootPart")
+	if not root then return false end
+	local p = root.Position
+	local dx = (cx - 0.5) * Pixel.CELL - p.X
+	local dz = (cz - 0.5) * Pixel.CELL - p.Z
+	return (dx * dx + dz * dz) &gt; 90 * 90
+end
+
+local refresh_panel
+
+local function do_action(action, payload, ok_text)
+	local ok, data = remotes.Action:InvokeServer(action, payload)
+	if ok then
+		if on_snapshot and type(data) == "table" then on_snapshot(data) end
+		if ok_text then BuildWindow.hint(ok_text) end
+	else
+		BuildWindow.hint(tostring(data), true)
+	end
+	refresh_panel()
+	return ok, data
+end
+
+local function close_panel()
+	if panel then
+		panel:Destroy()
+		panel = nil
+	end
+end
+
+local function send_clear(instance)
+	local attr = instance and instance:GetAttribute("pxcell")
+	if not attr then
+		BuildWindow.hint("clique num bloco seu para apagar", true)
+		return
+	end
+	local cx, cy, cz = string.match(attr, "(%-?%d+):(%-?%d+):(%-?%d+)")
+	cx, cy, cz = tonumber(cx), tonumber(cy), tonumber(cz)
+	if not cx then return end
+	if far_from_character(cx, cz) then
+		BuildWindow.hint("longe demais", true)
+		return
+	end
+	local ok, data = remotes.Action:InvokeServer("clear_cell", { cx = cx, cy = cy, cz = cz })
+	if ok then
+		if on_snapshot and type(data) == "table" then on_snapshot(data) end
+	else
+		BuildWindow.hint(tostring(data), true)
+	end
+	refresh_panel()
+end
+
+local function on_click()
+	local m = UIS:GetMouseLocation()
+	local objs = playerGui:GetGuiObjectsAtPosition(m.X, m.Y)
+	if objs and #objs &gt; 0 then return end
+
+	local cx, cy, cz, attr, inst = pick_cell()
+	if not cx then return end
+
+	if erase then
+		send_clear(inst)
+		return
+	end
+	if not owns_cell(cx, cz) then
+		BuildWindow.hint("esse terreno nao e seu", true)
+		return
+	end
+	if far_from_character(cx, cz) then
+		BuildWindow.hint("longe demais", true)
+		return
+	end
+
+	if furniture then
+		do_action("furniture", { item = furniture, cx = cx, cy = cy, cz = cz }, "movel colocado")
+	else
+		do_action("set_cell", { cx = cx, cy = cy, cz = cz, block = block }, "bloco colocado")
+	end
+end
+
+function BuildWindow.set_building(on)
+	building = on
+	if on then
+		if not ghost then
+			ghost = Instance.new("Part")
+			ghost.Name = "GhostBlock"
+			ghost.Anchored = true
+			ghost.CanCollide = false
+			ghost.CanQuery = false
+			ghost.CanTouch = false
+			ghost.Material = Enum.Material.SmoothPlastic
+			ghost.Size = Vector3.new(Pixel.CELL, Pixel.CELL, Pixel.CELL)
+			ghost.Transparency = 0.55
+			ghost.Parent = workspace
+		end
+		if not render_conn then
+			render_conn = RunService.RenderStepped:Connect(function()
+				if not building or not ghost then return end
+				local cx, cy, cz = pick_cell()
+				if not cx then
+					ghost.Transparency = 1
+					return
+				end
+				ghost.Transparency = 0.55
+				ghost.CFrame = CFrame.new(Pixel.world_of_cell(cx, cy, cz))
+				if erase then
+					ghost.Color = UiKit.danger
+				elseif furniture then
+					local item = Config.furniture_by_id(furniture)
+					ghost.Size = Vector3.new(
+						(item and item.boxes[1][4] or 1) * Pixel.CELL,
+						Pixel.CELL,
+						(item and item.boxes[1][6] or 1) * Pixel.CELL
+					)
+					ghost.Color = UiKit.gold
+				else
+					ghost.Size = Vector3.new(Pixel.CELL, Pixel.CELL, Pixel.CELL)
+					local info = Pixel.Blocks[block]
+					ghost.Color = info and info.color or Color3.new(1, 1, 1)
+				end
+			end)
+		end
+		if not input_conn then
+			input_conn = UIS.InputBegan:Connect(function(input, gpe)
+				if gpe or not building then return end
+				if input.UserInputType == Enum.UserInputType.MouseButton1 then
+					on_click()
+				elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
+					local _, _, _, _, inst = pick_cell()
+					send_clear(inst)
+				end
+			end)
+		end
+		BuildWindow.hint("clique para colocar, botao direito apaga")
+	else
+		if render_conn then
+			render_conn:Disconnect()
+			render_conn = nil
+		end
+		if input_conn then
+			input_conn:Disconnect()
+			input_conn = nil
+		end
+		if ghost then
+			ghost:Destroy()
+			ghost = nil
+		end
+	end
+	refresh_panel()
+end
+
+local function open_panel()
+	close_panel()
+	panel = UiKit.frame(gui, {
+		size = UDim2.fromOffset(336, 560),
+		position = UDim2.new(1, -350, 0.5, -280),
+	})
+	UiKit.label(panel, "CONSTRUIR", {
+		size = UDim2.fromOffset(200, 30), position = UDim2.fromOffset(14, 10),
+		text_size = 22, color = UiKit.gold,
+	})
+	UiKit.button(panel, "X", {
+		size = UDim2.fromOffset(32, 32), position = UDim2.new(1, -42, 0, 8),
+		color = UiKit.danger, text_color = UiKit.text,
+	}, close_panel)
+
+	local sf = Instance.new("ScrollingFrame")
+	sf.Size = UDim2.new(1, -16, 1, -54)
+	sf.Position = UDim2.fromOffset(8, 46)
+	sf.BackgroundTransparency = 1
+	sf.BorderSizePixel = 0
+	sf.ScrollBarThickness = 6
+	sf.ScrollBarImageColor3 = UiKit.border
+	sf.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	sf.CanvasSize = UDim2.new(0, 0, 0, 0)
+	sf.Parent = panel
+
+	local y = 0
+	local function full(text, color, text_color, onclick)
+		local b = UiKit.button(sf, text, {
+			size = UDim2.fromOffset(296, 36), position = UDim2.fromOffset(2, y),
+			color = color, text_color = text_color, text_size = 14,
+		}, onclick)
+		y += 42
+		return b
+	end
+
+	local owned = #state.plots
+	local np = next_plot()
+	if np then
+		full("COMPRAR LOTE " .. np .. "  R$ " .. Config.plot_price(np), UiKit.panel2, UiKit.text, function()
+			do_action("buy_plot", { plot = np }, "lote " .. np .. " agora e do casal")
+		end)
+	else
+		full("TODOS OS LOTES SAO SEUS", UiKit.panel, UiKit.dim, function()
+			BuildWindow.hint("voce ja tem todos os lotes")
+		end)
+	end
+
+	full("CASA PRONTA  R$ " .. blueprint_cost(), UiKit.panel2, UiKit.text, function()
+		do_action("blueprint", {}, "casa construida")
+	end)
+
+	local pinfo = Pixel.Blocks[block]
+	full("PINTAR PAREDES (" .. pinfo.name .. ")", UiKit.panel2, UiKit.text, function()
+		if pinfo.cat ~= "wall" then
+			BuildWindow.hint("escolha uma cor de parede para pintar", true)
+			return
+		end
+		do_action("paint_walls", { block = block }, "paredes pintadas")
+	end)
+
+	full("APAGAR TUDO (2 cliques)", UiKit.panel2, UiKit.danger, function()
+		if os.clock() - last_demolish &lt; 3 then
+			last_demolish = 0
+			do_action("demolish", {}, "terreno limpo")
+		else
+			last_demolish = os.clock()
+			BuildWindow.hint("clique de novo em ate 3s para apagar tudo", true)
+		end
+	end)
+
+	full(building and "MODO CONSTRUCAO: ON" or "MODO CONSTRUCAO: OFF", building and UiKit.accent or UiKit.panel2, building and UiKit.panel or UiKit.text, function()
+		BuildWindow.set_building(not building)
+	end)
+
+	full(erase and "BORRACHA: ON" or "BORRACHA: OFF", erase and UiKit.danger or UiKit.panel2, UiKit.text, function()
+		erase = not erase
+		refresh_panel()
+	end)
+
+	y += 6
+	UiKit.label(sf, "BLOCOS  (lote " .. owned .. "/" .. Config.PLOT_COUNT .. ")", {
+		size = UDim2.fromOffset(290, 24), position = UDim2.fromOffset(4, y), text_size = 14, color = UiKit.gold,
+	})
+	y += 26
+
+	for i, id in ipairs(BLOCK_ORDER) do
+		local info = Pixel.Blocks[id]
+		local col = (i - 1) % 3
+		local row = math.floor((i - 1) / 3)
+		local selected = (block == id and not furniture)
+		local b = UiKit.button(sf, info.name .. " " .. info.cost, {
+			size = UDim2.fromOffset(94, 40),
+			position = UDim2.fromOffset(2 + col * 98, y + row * 44),
+			color = info.color,
+			text_color = is_light(info.color) and UiKit.panel or UiKit.text,
+			text_size = 12,
+			hover = selected and UiKit.gold or UiKit.border,
+		}, function()
+			block = id
+			furniture = nil
+			refresh_panel()
+		end)
+		if selected then
+			b.BackgroundColor3 = info.color
+		end
+	end
+	y += math.ceil(#BLOCK_ORDER / 3) * 44 + 8
+
+	UiKit.label(sf, "MOVEIS", {
+		size = UDim2.fromOffset(290, 24), position = UDim2.fromOffset(4, y), text_size = 14, color = UiKit.gold,
+	})
+	y += 26
+
+	for i, item in ipairs(Config.Furniture) do
+		local col = (i - 1) % 2
+		local row = math.floor((i - 1) / 2)
+		local selected = (furniture == item.id)
+		UiKit.button(sf, item.name .. "  R$ " .. item.cost, {
+			size = UDim2.fromOffset(146, 36),
+			position = UDim2.fromOffset(2 + col * 150, y + row * 40),
+			color = selected and UiKit.gold or UiKit.panel2,
+			text_color = selected and UiKit.panel or UiKit.text,
+			text_size = 13,
+		}, function()
+			furniture = item.id
+			refresh_panel()
+		end)
+	end
+	y += math.ceil(#Config.Furniture / 2) * 40 + 10
+	sf.CanvasSize = UDim2.new(0, 0, 0, y)
+end
+
+refresh_panel = function()
+	if panel then
+		open_panel()
+	end
+end
+
+function BuildWindow.toggle_panel()
+	if panel then
+		close_panel()
+	else
+		open_panel()
+	end
+end
+
+function BuildWindow.refresh()
+	refresh_panel()
+end
+
+return BuildWindow
+</ProtectedString>
+				</Properties>
+			</Item>
+			</Item>
+		</Item>
+		<Item class="StarterCharacterScripts" referent="RBX20">
+			<Properties>
+				<string name="Name">StarterCharacterScripts</string>
+			</Properties>
+		</Item>
+	</Item>
+	<Item class="StarterGui" referent="RBX22">
+		<Properties>
+			<string name="Name">StarterGui</string>
+		</Properties>
+	</Item>
+	<Item class="StarterPack" referent="RBX23">
+		<Properties>
+			<string name="Name">StarterPack</string>
+		</Properties>
+	</Item>
+	<Item class="SoundService" referent="RBX24">
+		<Properties>
+			<string name="Name">SoundService</string>
+		</Properties>
+	</Item>
+	<Item class="Teams" referent="RBX25">
+		<Properties>
+			<string name="Name">Teams</string>
+		</Properties>
+	</Item>
+</roblox>
